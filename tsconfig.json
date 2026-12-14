@@ -7,5 +7,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["hardhat.config.ts", "test", "ignition"]
+  "include": ["hardhat.config.ts", "test", "ignition", "artifacts"]
 }
