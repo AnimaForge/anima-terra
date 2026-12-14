@@ -37,12 +37,19 @@ contract AnimaTerraLedger {
         uint64 recordedAt;
     }
 
+    struct Sample {
+        uint256 value;
+        bytes32 evidenceHash;
+        uint64 recordedAt;
+    }
+
     uint8 public constant MAX_POINTS = 50;
 
     uint256 public projectCount;
     mapping(uint256 => Project) public projects;
     mapping(uint256 => Goal) public goals;
     mapping(uint256 => Treatment) public treatments;
+    mapping(uint256 => mapping(uint8 => Sample)) public latestSamples;
 
     event ProjectCreated(
         uint256 indexed id,
@@ -66,12 +73,21 @@ contract AnimaTerraLedger {
 
     event TreatmentRecorded(uint256 indexed id, bytes32 lotHash, uint64 recordedAt);
 
+    event SampleRecorded(
+        uint256 indexed id,
+        uint8 indexed point,
+        uint256 value,
+        bytes32 evidenceHash,
+        uint64 recordedAt
+    );
+
     error EmptyName();
     error ZeroAddress();
     error DuplicateRole();
     error ProjectNotFound();
     error NotHuvudman();
     error NotEntreprenor();
+    error NotProvtagare();
     error ProjectClosed();
     error GoalAlreadyLocked();
     error GoalNotLocked();
@@ -81,8 +97,11 @@ contract AnimaTerraLedger {
     error InvalidThreshold();
     error InvalidPointCount();
     error TooManyPoints();
+    error InvalidPoint();
     error InvalidLastDay();
     error EmptyHash();
+    error EmptyBatch();
+    error LengthMismatch();
 
     /// @notice Registers a new trial with msg.sender as huvudman and three distinct role addresses.
     function createProject(
@@ -179,5 +198,69 @@ contract AnimaTerraLedger {
         treatments[id] = Treatment({lotHash: lotHash, recordedAt: recordedAt});
 
         emit TreatmentRecorded(id, lotHash, recordedAt);
+    }
+
+    /// @notice Records one sample reading for provtagare, updating latestSamples while keeping history in events.
+    function recordSample(
+        uint256 id,
+        uint8 point,
+        uint256 value,
+        bytes32 evidenceHash
+    ) external {
+        uint8 totalPoints = _requireSamplingOpen(id);
+        _writeSample(id, totalPoints, point, value, evidenceHash);
+    }
+
+    /// @notice Records multiple sample readings in one transaction using the same per-point checks.
+    function recordSamples(
+        uint256 id,
+        uint8[] calldata points,
+        uint256[] calldata values,
+        bytes32[] calldata evidenceHashes
+    ) external {
+        uint8 totalPoints = _requireSamplingOpen(id);
+
+        uint256 count = points.length;
+        if (count == 0) revert EmptyBatch();
+        if (count != values.length || count != evidenceHashes.length) revert LengthMismatch();
+        if (count > MAX_POINTS) revert TooManyPoints();
+
+        for (uint256 i = 0; i < count; i++) {
+            _writeSample(id, totalPoints, points[i], values[i], evidenceHashes[i]);
+        }
+    }
+
+    function _requireSamplingOpen(uint256 id) private view returns (uint8 totalPoints) {
+        Project storage project = projects[id];
+        if (project.huvudman == address(0)) revert ProjectNotFound();
+        if (msg.sender != project.provtagare) revert NotProvtagare();
+        if (project.verdict != Verdict.Open) revert ProjectClosed();
+
+        Goal storage goal = goals[id];
+        if (!goal.locked) revert GoalNotLocked();
+        if (block.timestamp > goal.lastDay) revert TrialEnded();
+
+        // lockGoal caps total points at MAX_POINTS (50), so this sum fits in uint8.
+        totalPoints = goal.treatedPoints + goal.controlPoints + goal.referencePoints;
+    }
+
+    function _writeSample(
+        uint256 id,
+        uint8 totalPoints,
+        uint8 point,
+        uint256 value,
+        bytes32 evidenceHash
+    ) private {
+        if (point >= totalPoints) revert InvalidPoint();
+        if (evidenceHash == bytes32(0)) revert EmptyHash();
+
+        uint64 recordedAt = uint64(block.timestamp);
+        latestSamples[id][point] = Sample({
+            value: value,
+            evidenceHash: evidenceHash,
+            recordedAt: recordedAt
+        });
+
+        emit SampleRecorded(id, point, value, evidenceHash, recordedAt);
     }
 }

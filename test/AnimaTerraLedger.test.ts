@@ -509,3 +509,249 @@ describe("AnimaTerraLedger - recordTreatment", () => {
     );
   });
 });
+
+describe("AnimaTerraLedger - recordSample", () => {
+  const samplePlanHash = keccak256(toHex("anima-terra-trial-plan-v1"));
+  const photoHash1 = keccak256(toHex("jar-photo-day0-p0"));
+  const photoHash2 = keccak256(toHex("jar-photo-day4-p0"));
+  const photoHash3 = keccak256(toHex("jar-photo-day4-group-a"));
+
+  async function deployWithLockedGoal() {
+    const { viem } = await hre.network.create();
+    const publicClient = await viem.getPublicClient();
+    const testClient = await viem.getTestClient();
+    const [huvudman, entreprenor, provtagare, stranger] =
+      await viem.getWalletClients();
+    const ledger = await viem.deployContract("AnimaTerraLedger");
+
+    await ledger.write.createProject([
+      "Oyster dye trial 1",
+      entreprenor.account.address,
+      provtagare.account.address,
+    ]);
+
+    const block = await publicClient.getBlock();
+    const futureLastDay = block.timestamp + 7n * 24n * 60n * 60n;
+
+    await ledger.write.lockGoal([
+      1n,
+      2500n,
+      7500n,
+      "bps",
+      3,
+      3,
+      6,
+      futureLastDay,
+      samplePlanHash,
+    ]);
+
+    return {
+      viem,
+      publicClient,
+      testClient,
+      ledger,
+      huvudman,
+      entreprenor,
+      provtagare,
+      stranger,
+      futureLastDay,
+    };
+  }
+
+  it("records a sample for provtagare, updates latestSamples, and keeps older readings in events", async () => {
+    const { viem, publicClient, ledger, provtagare } = await deployWithLockedGoal();
+
+    const firstHash = await ledger.write.recordSample([1n, 0, 10000n, photoHash1], {
+      account: provtagare.account,
+    });
+    const firstReceipt = await publicClient.getTransactionReceipt({ hash: firstHash });
+    const firstBlock = await publicClient.getBlock({
+      blockNumber: firstReceipt.blockNumber,
+    });
+
+    await viem.assertions.emitWithArgs(firstHash, ledger, "SampleRecorded", [
+      1n,
+      0,
+      10000n,
+      photoHash1,
+      firstBlock.timestamp,
+    ]);
+
+    // Newer reading on the same point (including 0 bps) updates latestSamples while preserving history.
+    const secondHash = await ledger.write.recordSample([1n, 0, 0n, photoHash2], {
+      account: provtagare.account,
+    });
+    const secondReceipt = await publicClient.getTransactionReceipt({ hash: secondHash });
+    const secondBlock = await publicClient.getBlock({
+      blockNumber: secondReceipt.blockNumber,
+    });
+
+    await viem.assertions.emitWithArgs(secondHash, ledger, "SampleRecorded", [
+      1n,
+      0,
+      0n,
+      photoHash2,
+      secondBlock.timestamp,
+    ]);
+
+    const [latestValue, latestHash, recordedAt] = await ledger.read.latestSamples([
+      1n,
+      0,
+    ]);
+    assert.equal(latestValue, 0n);
+    assert.equal(latestHash, photoHash2);
+    assert.equal(recordedAt, secondBlock.timestamp);
+
+    const logs = await ledger.getEvents.SampleRecorded({ id: 1n }, { fromBlock: 0n });
+    assert.equal(logs.length, 2);
+    assert.equal(logs[0].args.value, 10000n);
+    assert.equal(logs[1].args.value, 0n);
+  });
+
+  it("records a checkpoint batch in one transaction via recordSamples", async () => {
+    const { ledger, provtagare } = await deployWithLockedGoal();
+
+    await ledger.write.recordSamples(
+      [
+        1n,
+        [0, 3, 11],
+        [2500n, 10000n, 0n],
+        [photoHash1, photoHash3, photoHash2],
+      ],
+      { account: provtagare.account },
+    );
+
+    const [treatedVal, treatedHash] = await ledger.read.latestSamples([1n, 0]);
+    const [controlVal, controlHash] = await ledger.read.latestSamples([1n, 3]);
+    const [refVal, refHash] = await ledger.read.latestSamples([1n, 11]);
+
+    assert.equal(treatedVal, 2500n);
+    assert.equal(treatedHash, photoHash1);
+    assert.equal(controlVal, 10000n);
+    assert.equal(controlHash, photoHash3);
+    assert.equal(refVal, 0n);
+    assert.equal(refHash, photoHash2);
+
+    const logs = await ledger.getEvents.SampleRecorded({ id: 1n }, { fromBlock: 0n });
+    assert.equal(logs.length, 3);
+  });
+
+  it("rejects callers other than provtagare and unknown projects", async () => {
+    const { viem, ledger, huvudman, entreprenor, provtagare, stranger } =
+      await deployWithLockedGoal();
+
+    await viem.assertions.revertWithCustomError(
+      ledger.write.recordSample([99n, 0, 5000n, photoHash1], {
+        account: provtagare.account,
+      }),
+      ledger,
+      "ProjectNotFound",
+    );
+
+    for (const caller of [huvudman, entreprenor, stranger]) {
+      await viem.assertions.revertWithCustomError(
+        ledger.write.recordSample([1n, 0, 5000n, photoHash1], {
+          account: caller.account,
+        }),
+        ledger,
+        "NotProvtagare",
+      );
+    }
+  });
+
+  it("rejects sampling before goal is locked or after lastDay", async () => {
+    const { viem, testClient, ledger, provtagare, futureLastDay } =
+      await deployWithLockedGoal();
+
+    const [, entreprenor2, provtagare2] = await viem.getWalletClients();
+    await ledger.write.createProject([
+      "Unlocked trial",
+      entreprenor2.account.address,
+      provtagare2.account.address,
+    ]);
+
+    await viem.assertions.revertWithCustomError(
+      ledger.write.recordSample([2n, 0, 5000n, photoHash1], {
+        account: provtagare2.account,
+      }),
+      ledger,
+      "GoalNotLocked",
+    );
+
+    await testClient.setNextBlockTimestamp({ timestamp: futureLastDay + 1n });
+    await testClient.mine({ blocks: 1 });
+
+    await viem.assertions.revertWithCustomError(
+      ledger.write.recordSample([1n, 0, 5000n, photoHash1], {
+        account: provtagare.account,
+      }),
+      ledger,
+      "TrialEnded",
+    );
+  });
+
+  it("rejects out-of-range point indexes and zero evidence hashes", async () => {
+    const { viem, ledger, provtagare } = await deployWithLockedGoal();
+
+    // 3 treated + 3 control + 6 reference = 12 points (valid indexes 0..11).
+    await viem.assertions.revertWithCustomError(
+      ledger.write.recordSample([1n, 12, 5000n, photoHash1], {
+        account: provtagare.account,
+      }),
+      ledger,
+      "InvalidPoint",
+    );
+
+    await viem.assertions.revertWithCustomError(
+      ledger.write.recordSample([1n, 0, 5000n, zeroHash], {
+        account: provtagare.account,
+      }),
+      ledger,
+      "EmptyHash",
+    );
+  });
+
+  it("rejects empty, mismatched, or oversized batches in recordSamples", async () => {
+    const { viem, ledger, provtagare } = await deployWithLockedGoal();
+
+    await viem.assertions.revertWithCustomError(
+      ledger.write.recordSamples([1n, [], [], []], {
+        account: provtagare.account,
+      }),
+      ledger,
+      "EmptyBatch",
+    );
+
+    await viem.assertions.revertWithCustomError(
+      ledger.write.recordSamples([1n, [0, 1], [5000n], [photoHash1, photoHash2]], {
+        account: provtagare.account,
+      }),
+      ledger,
+      "LengthMismatch",
+    );
+
+    const overPoints = Array.from({ length: 51 }, () => 0);
+    const overValues = Array.from({ length: 51 }, () => 5000n);
+    const overHashes = Array.from({ length: 51 }, () => photoHash1);
+
+    await viem.assertions.revertWithCustomError(
+      ledger.write.recordSamples([1n, overPoints, overValues, overHashes], {
+        account: provtagare.account,
+      }),
+      ledger,
+      "TooManyPoints",
+    );
+
+    // An invalid item mid-batch must revert the whole transaction with no partial writes.
+    await viem.assertions.revertWithCustomError(
+      ledger.write.recordSamples(
+        [1n, [0, 12], [2500n, 5000n], [photoHash1, photoHash2]],
+        { account: provtagare.account },
+      ),
+      ledger,
+      "InvalidPoint",
+    );
+    const [, hashAfterRevert] = await ledger.read.latestSamples([1n, 0]);
+    assert.equal(hashAfterRevert, zeroHash);
+  });
+});
