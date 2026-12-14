@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import hre from "hardhat";
-import { getAddress, zeroAddress } from "viem";
+import { getAddress, keccak256, toHex, zeroAddress, zeroHash } from "viem";
 
 describe("AnimaTerraLedger - createProject", () => {
   async function deploy() {
@@ -124,6 +124,234 @@ describe("AnimaTerraLedger - createProject", () => {
       ]),
       ledger,
       "DuplicateRole",
+    );
+  });
+});
+
+describe("AnimaTerraLedger - lockGoal", () => {
+  const samplePlanHash = keccak256(toHex("anima-terra-trial-plan-v1"));
+
+  async function deployWithProject() {
+    const { viem } = await hre.network.create();
+    const publicClient = await viem.getPublicClient();
+    const [huvudman, entreprenor, provtagare, stranger] =
+      await viem.getWalletClients();
+    const ledger = await viem.deployContract("AnimaTerraLedger");
+
+    await ledger.write.createProject([
+      "Oyster dye trial 1",
+      entreprenor.account.address,
+      provtagare.account.address,
+    ]);
+
+    const block = await publicClient.getBlock();
+    const futureLastDay = block.timestamp + 7n * 24n * 60n * 60n;
+
+    return {
+      viem,
+      publicClient,
+      ledger,
+      huvudman,
+      entreprenor,
+      provtagare,
+      stranger,
+      now: block.timestamp,
+      futureLastDay,
+    };
+  }
+
+  it("locks the goal once for huvudman and emits GoalLocked", async () => {
+    const { viem, ledger, futureLastDay } = await deployWithProject();
+
+    const tx = ledger.write.lockGoal([
+      1n,
+      2500n,
+      7500n,
+      "bps",
+      3,
+      3,
+      6,
+      futureLastDay,
+      samplePlanHash,
+    ]);
+
+    await viem.assertions.emitWithArgs(tx, ledger, "GoalLocked", [
+      1n,
+      2500n,
+      7500n,
+      "bps",
+      3,
+      3,
+      6,
+      futureLastDay,
+      samplePlanHash,
+    ]);
+
+    const [
+      locked,
+      maxValue,
+      minControlValue,
+      unit,
+      treatedPoints,
+      controlPoints,
+      referencePoints,
+      lastDay,
+      planHash,
+    ] = await ledger.read.goals([1n]);
+
+    assert.equal(locked, true);
+    assert.equal(maxValue, 2500n);
+    assert.equal(minControlValue, 7500n);
+    assert.equal(unit, "bps");
+    assert.equal(treatedPoints, 3);
+    assert.equal(controlPoints, 3);
+    assert.equal(referencePoints, 6);
+    assert.equal(lastDay, futureLastDay);
+    assert.equal(planHash, samplePlanHash);
+  });
+
+  it("allows zero reference points for simpler future trials", async () => {
+    const { ledger, futureLastDay } = await deployWithProject();
+
+    await ledger.write.lockGoal([
+      1n,
+      100n,
+      500n,
+      "mg/kg",
+      2,
+      2,
+      0,
+      futureLastDay,
+      samplePlanHash,
+    ]);
+
+    const [locked, , , unit, , , referencePoints] = await ledger.read.goals([1n]);
+    assert.equal(locked, true);
+    assert.equal(unit, "mg/kg");
+    assert.equal(referencePoints, 0);
+  });
+
+  it("rejects unknown project IDs", async () => {
+    const { viem, ledger, futureLastDay } = await deployWithProject();
+
+    await viem.assertions.revertWithCustomError(
+      ledger.write.lockGoal([0n, 2500n, 7500n, "bps", 3, 3, 6, futureLastDay, samplePlanHash]),
+      ledger,
+      "ProjectNotFound",
+    );
+    await viem.assertions.revertWithCustomError(
+      ledger.write.lockGoal([99n, 2500n, 7500n, "bps", 3, 3, 6, futureLastDay, samplePlanHash]),
+      ledger,
+      "ProjectNotFound",
+    );
+  });
+
+  it("rejects callers other than huvudman", async () => {
+    const { viem, ledger, entreprenor, provtagare, stranger, futureLastDay } =
+      await deployWithProject();
+
+    for (const caller of [entreprenor, provtagare, stranger]) {
+      await viem.assertions.revertWithCustomError(
+        ledger.write.lockGoal(
+          [1n, 2500n, 7500n, "bps", 3, 3, 6, futureLastDay, samplePlanHash],
+          { account: caller.account },
+        ),
+        ledger,
+        "NotHuvudman",
+      );
+    }
+  });
+
+  it("rejects locking a goal twice", async () => {
+    const { viem, ledger, futureLastDay } = await deployWithProject();
+
+    await ledger.write.lockGoal([
+      1n,
+      2500n,
+      7500n,
+      "bps",
+      3,
+      3,
+      6,
+      futureLastDay,
+      samplePlanHash,
+    ]);
+
+    await viem.assertions.revertWithCustomError(
+      ledger.write.lockGoal([
+        1n,
+        5000n,
+        7500n,
+        "bps",
+        3,
+        3,
+        6,
+        futureLastDay,
+        samplePlanHash,
+      ]),
+      ledger,
+      "GoalAlreadyLocked",
+    );
+  });
+
+  it("rejects empty unit or control floor not above treated max", async () => {
+    const { viem, ledger, futureLastDay } = await deployWithProject();
+
+    await viem.assertions.revertWithCustomError(
+      ledger.write.lockGoal([1n, 2500n, 7500n, "", 3, 3, 6, futureLastDay, samplePlanHash]),
+      ledger,
+      "EmptyUnit",
+    );
+    await viem.assertions.revertWithCustomError(
+      ledger.write.lockGoal([1n, 2500n, 2500n, "bps", 3, 3, 6, futureLastDay, samplePlanHash]),
+      ledger,
+      "InvalidThreshold",
+    );
+    await viem.assertions.revertWithCustomError(
+      ledger.write.lockGoal([1n, 5000n, 2500n, "bps", 3, 3, 6, futureLastDay, samplePlanHash]),
+      ledger,
+      "InvalidThreshold",
+    );
+  });
+
+  it("rejects zero treated/control points and enforces the point cap", async () => {
+    const { viem, ledger, futureLastDay } = await deployWithProject();
+
+    await viem.assertions.revertWithCustomError(
+      ledger.write.lockGoal([1n, 2500n, 7500n, "bps", 0, 3, 6, futureLastDay, samplePlanHash]),
+      ledger,
+      "InvalidPointCount",
+    );
+    await viem.assertions.revertWithCustomError(
+      ledger.write.lockGoal([1n, 2500n, 7500n, "bps", 3, 0, 6, futureLastDay, samplePlanHash]),
+      ledger,
+      "InvalidPointCount",
+    );
+    await viem.assertions.revertWithCustomError(
+      ledger.write.lockGoal([1n, 2500n, 7500n, "bps", 25, 25, 1, futureLastDay, samplePlanHash]),
+      ledger,
+      "TooManyPoints",
+    );
+    // Sum > 255 must still hit TooManyPoints cleanly instead of uint8 overflow.
+    await viem.assertions.revertWithCustomError(
+      ledger.write.lockGoal([1n, 2500n, 7500n, "bps", 200, 100, 0, futureLastDay, samplePlanHash]),
+      ledger,
+      "TooManyPoints",
+    );
+  });
+
+  it("rejects non-future lastDay and zero planHash", async () => {
+    const { viem, ledger, now, futureLastDay } = await deployWithProject();
+
+    await viem.assertions.revertWithCustomError(
+      ledger.write.lockGoal([1n, 2500n, 7500n, "bps", 3, 3, 6, now, samplePlanHash]),
+      ledger,
+      "InvalidLastDay",
+    );
+    await viem.assertions.revertWithCustomError(
+      ledger.write.lockGoal([1n, 2500n, 7500n, "bps", 3, 3, 6, futureLastDay, zeroHash]),
+      ledger,
+      "EmptyHash",
     );
   });
 });
