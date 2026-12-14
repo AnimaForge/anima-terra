@@ -355,3 +355,157 @@ describe("AnimaTerraLedger - lockGoal", () => {
     );
   });
 });
+
+describe("AnimaTerraLedger - recordTreatment", () => {
+  const samplePlanHash = keccak256(toHex("anima-terra-trial-plan-v1"));
+  const sampleLotHash = keccak256(toHex("pleurotus-ostreatus-lot-162021161"));
+
+  async function deployWithLockedGoal() {
+    const { viem } = await hre.network.create();
+    const publicClient = await viem.getPublicClient();
+    const testClient = await viem.getTestClient();
+    const [huvudman, entreprenor, provtagare, stranger] =
+      await viem.getWalletClients();
+    const ledger = await viem.deployContract("AnimaTerraLedger");
+
+    await ledger.write.createProject([
+      "Oyster dye trial 1",
+      entreprenor.account.address,
+      provtagare.account.address,
+    ]);
+
+    const block = await publicClient.getBlock();
+    const futureLastDay = block.timestamp + 7n * 24n * 60n * 60n;
+
+    await ledger.write.lockGoal([
+      1n,
+      2500n,
+      7500n,
+      "bps",
+      3,
+      3,
+      6,
+      futureLastDay,
+      samplePlanHash,
+    ]);
+
+    return {
+      viem,
+      publicClient,
+      testClient,
+      ledger,
+      huvudman,
+      entreprenor,
+      provtagare,
+      stranger,
+      futureLastDay,
+    };
+  }
+
+  it("records the fungal lot once for entreprenor and emits TreatmentRecorded", async () => {
+    const { viem, publicClient, ledger, entreprenor } = await deployWithLockedGoal();
+
+    const hash = await ledger.write.recordTreatment([1n, sampleLotHash], {
+      account: entreprenor.account,
+    });
+    const receipt = await publicClient.getTransactionReceipt({ hash });
+    const block = await publicClient.getBlock({ blockNumber: receipt.blockNumber });
+
+    await viem.assertions.emitWithArgs(hash, ledger, "TreatmentRecorded", [
+      1n,
+      sampleLotHash,
+      block.timestamp,
+    ]);
+
+    const [storedLotHash, recordedAt] = await ledger.read.treatments([1n]);
+    assert.equal(storedLotHash, sampleLotHash);
+    assert.equal(recordedAt, block.timestamp);
+  });
+
+  it("rejects unknown project IDs", async () => {
+    const { viem, ledger, entreprenor } = await deployWithLockedGoal();
+
+    await viem.assertions.revertWithCustomError(
+      ledger.write.recordTreatment([99n, sampleLotHash], {
+        account: entreprenor.account,
+      }),
+      ledger,
+      "ProjectNotFound",
+    );
+  });
+
+  it("rejects callers other than entreprenor", async () => {
+    const { viem, ledger, huvudman, provtagare, stranger } =
+      await deployWithLockedGoal();
+
+    for (const caller of [huvudman, provtagare, stranger]) {
+      await viem.assertions.revertWithCustomError(
+        ledger.write.recordTreatment([1n, sampleLotHash], {
+          account: caller.account,
+        }),
+        ledger,
+        "NotEntreprenor",
+      );
+    }
+  });
+
+  it("rejects recording treatment before the goal is locked", async () => {
+    const { viem } = await hre.network.create();
+    const [, entreprenor, provtagare] = await viem.getWalletClients();
+    const ledger = await viem.deployContract("AnimaTerraLedger");
+
+    await ledger.write.createProject([
+      "Unlocked trial",
+      entreprenor.account.address,
+      provtagare.account.address,
+    ]);
+
+    await viem.assertions.revertWithCustomError(
+      ledger.write.recordTreatment([1n, sampleLotHash], {
+        account: entreprenor.account,
+      }),
+      ledger,
+      "GoalNotLocked",
+    );
+  });
+
+  it("rejects recording treatment twice or with a zero hash", async () => {
+    const { viem, ledger, entreprenor } = await deployWithLockedGoal();
+
+    await viem.assertions.revertWithCustomError(
+      ledger.write.recordTreatment([1n, zeroHash], {
+        account: entreprenor.account,
+      }),
+      ledger,
+      "EmptyHash",
+    );
+
+    await ledger.write.recordTreatment([1n, sampleLotHash], {
+      account: entreprenor.account,
+    });
+
+    await viem.assertions.revertWithCustomError(
+      ledger.write.recordTreatment([1n, sampleLotHash], {
+        account: entreprenor.account,
+      }),
+      ledger,
+      "TreatmentAlreadyRecorded",
+    );
+  });
+
+  it("rejects recording treatment after lastDay has passed", async () => {
+    const { viem, testClient, ledger, entreprenor, futureLastDay } =
+      await deployWithLockedGoal();
+
+    await testClient.setNextBlockTimestamp({ timestamp: futureLastDay + 1n });
+    await testClient.mine({ blocks: 1 });
+
+    await viem.assertions.revertWithCustomError(
+      ledger.write.recordTreatment([1n, sampleLotHash], {
+        account: entreprenor.account,
+      }),
+      ledger,
+      "TrialEnded",
+    );
+  });
+});

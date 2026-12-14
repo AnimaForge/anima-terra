@@ -32,11 +32,17 @@ contract AnimaTerraLedger {
         bytes32 planHash;
     }
 
+    struct Treatment {
+        bytes32 lotHash;
+        uint64 recordedAt;
+    }
+
     uint8 public constant MAX_POINTS = 50;
 
     uint256 public projectCount;
     mapping(uint256 => Project) public projects;
     mapping(uint256 => Goal) public goals;
+    mapping(uint256 => Treatment) public treatments;
 
     event ProjectCreated(
         uint256 indexed id,
@@ -58,13 +64,19 @@ contract AnimaTerraLedger {
         bytes32 planHash
     );
 
+    event TreatmentRecorded(uint256 indexed id, bytes32 lotHash, uint64 recordedAt);
+
     error EmptyName();
     error ZeroAddress();
     error DuplicateRole();
     error ProjectNotFound();
     error NotHuvudman();
+    error NotEntreprenor();
     error ProjectClosed();
     error GoalAlreadyLocked();
+    error GoalNotLocked();
+    error TrialEnded();
+    error TreatmentAlreadyRecorded();
     error EmptyUnit();
     error InvalidThreshold();
     error InvalidPointCount();
@@ -148,5 +160,24 @@ contract AnimaTerraLedger {
             lastDay,
             planHash
         );
+    }
+
+    /// @notice Records the fungal lot hash once, callable only by entreprenor while the trial is open.
+    function recordTreatment(uint256 id, bytes32 lotHash) external {
+        Project storage project = projects[id];
+        if (project.huvudman == address(0)) revert ProjectNotFound();
+        if (msg.sender != project.entreprenor) revert NotEntreprenor();
+        if (project.verdict != Verdict.Open) revert ProjectClosed();
+
+        Goal storage goal = goals[id];
+        if (!goal.locked) revert GoalNotLocked();
+        if (block.timestamp > goal.lastDay) revert TrialEnded();
+        if (treatments[id].lotHash != bytes32(0)) revert TreatmentAlreadyRecorded();
+        if (lotHash == bytes32(0)) revert EmptyHash();
+
+        uint64 recordedAt = uint64(block.timestamp);
+        treatments[id] = Treatment({lotHash: lotHash, recordedAt: recordedAt});
+
+        emit TreatmentRecorded(id, lotHash, recordedAt);
     }
 }
