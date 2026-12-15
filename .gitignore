@@ -1,6 +1,7 @@
 node_modules/
 artifacts/
 cache/
+ignition/deployments/chain-31337/
 .env
 .env.*
 !.env.example
