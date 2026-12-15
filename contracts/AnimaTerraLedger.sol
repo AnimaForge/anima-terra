@@ -81,6 +81,15 @@ contract AnimaTerraLedger {
         uint64 recordedAt
     );
 
+    event TrialClosed(
+        uint256 indexed id,
+        Verdict verdict,
+        address indexed closedBy,
+        uint64 closedAt
+    );
+
+    event ProjectAborted(uint256 indexed id, bytes32 reasonHash, uint64 abortedAt);
+
     error EmptyName();
     error ZeroAddress();
     error DuplicateRole();
@@ -92,6 +101,7 @@ contract AnimaTerraLedger {
     error GoalAlreadyLocked();
     error GoalNotLocked();
     error TrialEnded();
+    error TrialNotEnded();
     error TreatmentAlreadyRecorded();
     error EmptyUnit();
     error InvalidThreshold();
@@ -130,6 +140,7 @@ contract AnimaTerraLedger {
     }
 
     /// @notice Locks the measurable goal, point counts, closing timestamp, and plan hash once.
+    /// @dev Points are numbered treated first, then control, then reference (3/3/6 = 0..2, 3..5, 6..11).
     function lockGoal(
         uint256 id,
         uint256 maxValue,
@@ -262,5 +273,61 @@ contract AnimaTerraLedger {
         });
 
         emit SampleRecorded(id, point, value, evidenceHash, recordedAt);
+    }
+
+    /// @notice Closes a trial after lastDay, computes its verdict from latestSamples, and locks further writes.
+    function close(uint256 id) external returns (Verdict verdict) {
+        Project storage project = projects[id];
+        if (project.huvudman == address(0)) revert ProjectNotFound();
+        if (project.verdict != Verdict.Open) revert ProjectClosed();
+
+        Goal storage goal = goals[id];
+        if (!goal.locked) revert GoalNotLocked();
+        if (block.timestamp <= goal.lastDay) revert TrialNotEnded();
+
+        verdict = _computeVerdict(id, goal);
+        project.verdict = verdict;
+
+        emit TrialClosed(id, verdict, msg.sender, uint64(block.timestamp));
+    }
+
+    /// @notice Stops an open trial early as Ofullstandig with an off-chain reason hash, callable only by huvudman.
+    function abortProject(uint256 id, bytes32 reasonHash) external {
+        Project storage project = projects[id];
+        if (project.huvudman == address(0)) revert ProjectNotFound();
+        if (msg.sender != project.huvudman) revert NotHuvudman();
+        if (project.verdict != Verdict.Open) revert ProjectClosed();
+        if (reasonHash == bytes32(0)) revert EmptyHash();
+        if (goals[id].locked && block.timestamp > goals[id].lastDay) revert TrialEnded();
+
+        project.verdict = Verdict.Ofullstandig;
+
+        emit ProjectAborted(id, reasonHash, uint64(block.timestamp));
+    }
+
+    function _computeVerdict(uint256 id, Goal storage goal) private view returns (Verdict) {
+        uint8 treatedEnd = goal.treatedPoints;
+        uint8 controlEnd = treatedEnd + goal.controlPoints;
+        uint8 totalPoints = controlEnd + goal.referencePoints;
+
+        for (uint8 i = 0; i < totalPoints; i++) {
+            if (latestSamples[id][i].evidenceHash == bytes32(0)) {
+                return Verdict.Ofullstandig;
+            }
+        }
+
+        for (uint8 i = treatedEnd; i < controlEnd; i++) {
+            if (latestSamples[id][i].value < goal.minControlValue) {
+                return Verdict.OgiltigKontroll;
+            }
+        }
+
+        for (uint8 i = 0; i < treatedEnd; i++) {
+            if (latestSamples[id][i].value > goal.maxValue) {
+                return Verdict.EjUppfyllt;
+            }
+        }
+
+        return Verdict.Uppfyllt;
     }
 }

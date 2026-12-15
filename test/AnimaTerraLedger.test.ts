@@ -755,3 +755,291 @@ describe("AnimaTerraLedger - recordSample", () => {
     assert.equal(hashAfterRevert, zeroHash);
   });
 });
+
+describe("AnimaTerraLedger - close and abortProject", () => {
+  const samplePlanHash = keccak256(toHex("anima-terra-trial-plan-v1"));
+  const samplePhotoHash = keccak256(toHex("jar-photo-checkpoint"));
+  const abortReasonHash = keccak256(toHex("jar-broken-mid-trial"));
+
+  // 2 treated (0..1), 2 control (2..3), 2 reference (4..5) = 6 points.
+  async function deployTrial() {
+    const { viem } = await hre.network.create();
+    const publicClient = await viem.getPublicClient();
+    const testClient = await viem.getTestClient();
+    const [huvudman, entreprenor, provtagare, stranger] =
+      await viem.getWalletClients();
+    const ledger = await viem.deployContract("AnimaTerraLedger");
+
+    await ledger.write.createProject([
+      "Verdict trial",
+      entreprenor.account.address,
+      provtagare.account.address,
+    ]);
+
+    const block = await publicClient.getBlock();
+    const futureLastDay = block.timestamp + 7n * 24n * 60n * 60n;
+
+    await ledger.write.lockGoal([
+      1n,
+      2500n,
+      7500n,
+      "bps",
+      2,
+      2,
+      2,
+      futureLastDay,
+      samplePlanHash,
+    ]);
+
+    async function warpPastLastDay() {
+      await testClient.setNextBlockTimestamp({ timestamp: futureLastDay + 1n });
+      await testClient.mine({ blocks: 1 });
+    }
+
+    return {
+      viem,
+      publicClient,
+      testClient,
+      ledger,
+      huvudman,
+      entreprenor,
+      provtagare,
+      stranger,
+      futureLastDay,
+      warpPastLastDay,
+    };
+  }
+
+  it("lets anyone close after lastDay and returns Uppfyllt on exact boundary values", async () => {
+    const { viem, publicClient, ledger, provtagare, stranger, warpPastLastDay } =
+      await deployTrial();
+
+    // Treated at 2500 and 0 (<= maxValue 2500), controls at 7500 and 10000 (>= minControl 7500),
+    // reference jars at 0 (blank water jar) must not trip the control floor.
+    await ledger.write.recordSamples(
+      [
+        1n,
+        [0, 1, 2, 3, 4, 5],
+        [2500n, 0n, 7500n, 10000n, 5000n, 0n],
+        Array.from({ length: 6 }, () => samplePhotoHash),
+      ],
+      { account: provtagare.account },
+    );
+
+    await warpPastLastDay();
+
+    const hash = await ledger.write.close([1n], { account: stranger.account });
+    const receipt = await publicClient.getTransactionReceipt({ hash });
+    const block = await publicClient.getBlock({ blockNumber: receipt.blockNumber });
+
+    await viem.assertions.emitWithArgs(hash, ledger, "TrialClosed", [
+      1n,
+      1, // Verdict.Uppfyllt
+      getAddress(stranger.account.address),
+      block.timestamp,
+    ]);
+
+    const [, , , , verdict] = await ledger.read.projects([1n]);
+    assert.equal(verdict, 1);
+
+    // Further writes and double close are rejected once closed.
+    await viem.assertions.revertWithCustomError(
+      ledger.write.close([1n], { account: stranger.account }),
+      ledger,
+      "ProjectClosed",
+    );
+    await viem.assertions.revertWithCustomError(
+      ledger.write.recordSample([1n, 0, 0n, samplePhotoHash], {
+        account: provtagare.account,
+      }),
+      ledger,
+      "ProjectClosed",
+    );
+  });
+
+  it("returns EjUppfyllt when controls hold but any treated jar exceeds maxValue", async () => {
+    const { ledger, provtagare, stranger, warpPastLastDay } = await deployTrial();
+
+    await ledger.write.recordSamples(
+      [
+        1n,
+        [0, 1, 2, 3, 4, 5],
+        [1250n, 2501n, 10000n, 10000n, 5000n, 0n],
+        Array.from({ length: 6 }, () => samplePhotoHash),
+      ],
+      { account: provtagare.account },
+    );
+
+    await warpPastLastDay();
+    await ledger.write.close([1n], { account: stranger.account });
+
+    const [, , , , verdict] = await ledger.read.projects([1n]);
+    assert.equal(verdict, 2); // Verdict.EjUppfyllt
+  });
+
+  it("returns OgiltigKontroll when a positive control drops below floor even if treated passed", async () => {
+    const { ledger, provtagare, stranger, warpPastLastDay } = await deployTrial();
+
+    await ledger.write.recordSamples(
+      [
+        1n,
+        [0, 1, 2, 3, 4, 5],
+        [0n, 1250n, 7499n, 10000n, 5000n, 0n],
+        Array.from({ length: 6 }, () => samplePhotoHash),
+      ],
+      { account: provtagare.account },
+    );
+
+    await warpPastLastDay();
+    await ledger.write.close([1n], { account: stranger.account });
+
+    const [, , , , verdict] = await ledger.read.projects([1n]);
+    assert.equal(verdict, 3); // Verdict.OgiltigKontroll
+  });
+
+  it("returns Ofullstandig if any treated, control, or reference point was never sampled", async () => {
+    const { ledger, provtagare, stranger, warpPastLastDay } = await deployTrial();
+
+    // Missing reference point 5 (even though treated and control passed).
+    await ledger.write.recordSamples(
+      [
+        1n,
+        [0, 1, 2, 3, 4],
+        [1250n, 1250n, 10000n, 10000n, 5000n],
+        Array.from({ length: 5 }, () => samplePhotoHash),
+      ],
+      { account: provtagare.account },
+    );
+
+    await warpPastLastDay();
+    await ledger.write.close([1n], { account: stranger.account });
+
+    const [, , , , verdict] = await ledger.read.projects([1n]);
+    assert.equal(verdict, 4); // Verdict.Ofullstandig
+  });
+
+  it("rejects closing unknown projects, unlocked goals, or before lastDay passes", async () => {
+    const { viem, ledger, stranger, entreprenor, provtagare } = await deployTrial();
+
+    await viem.assertions.revertWithCustomError(
+      ledger.write.close([99n], { account: stranger.account }),
+      ledger,
+      "ProjectNotFound",
+    );
+
+    await viem.assertions.revertWithCustomError(
+      ledger.write.close([1n], { account: stranger.account }),
+      ledger,
+      "TrialNotEnded",
+    );
+
+    await ledger.write.createProject([
+      "Unlocked trial",
+      entreprenor.account.address,
+      provtagare.account.address,
+    ]);
+    await viem.assertions.revertWithCustomError(
+      ledger.write.close([2n], { account: stranger.account }),
+      ledger,
+      "GoalNotLocked",
+    );
+  });
+
+  it("lets only huvudman abort an open project into Ofullstandig and blocks further writes", async () => {
+    const {
+      viem,
+      publicClient,
+      ledger,
+      entreprenor,
+      provtagare,
+      stranger,
+      futureLastDay,
+    } = await deployTrial();
+
+    for (const caller of [entreprenor, provtagare, stranger]) {
+      await viem.assertions.revertWithCustomError(
+        ledger.write.abortProject([1n, abortReasonHash], {
+          account: caller.account,
+        }),
+        ledger,
+        "NotHuvudman",
+      );
+    }
+
+    await viem.assertions.revertWithCustomError(
+      ledger.write.abortProject([1n, zeroHash]),
+      ledger,
+      "EmptyHash",
+    );
+
+    const hash = await ledger.write.abortProject([1n, abortReasonHash]);
+    const receipt = await publicClient.getTransactionReceipt({ hash });
+    const block = await publicClient.getBlock({ blockNumber: receipt.blockNumber });
+
+    await viem.assertions.emitWithArgs(hash, ledger, "ProjectAborted", [
+      1n,
+      abortReasonHash,
+      block.timestamp,
+    ]);
+
+    const [, , , , verdict] = await ledger.read.projects([1n]);
+    assert.equal(verdict, 4); // Verdict.Ofullstandig
+
+    await viem.assertions.revertWithCustomError(
+      ledger.write.recordTreatment([1n, abortReasonHash], {
+        account: entreprenor.account,
+      }),
+      ledger,
+      "ProjectClosed",
+    );
+
+    // Aborting before lockGoal also blocks locking a goal later.
+    await ledger.write.createProject([
+      "Typo trial",
+      entreprenor.account.address,
+      provtagare.account.address,
+    ]);
+    await ledger.write.abortProject([2n, abortReasonHash]);
+
+    await viem.assertions.revertWithCustomError(
+      ledger.write.lockGoal([
+        2n,
+        2500n,
+        7500n,
+        "bps",
+        2,
+        2,
+        0,
+        futureLastDay,
+        samplePlanHash,
+      ]),
+      ledger,
+      "ProjectClosed",
+    );
+  });
+
+  it("rejects abort after lastDay so a failed trial can only be closed", async () => {
+    const { viem, ledger, provtagare, stranger, warpPastLastDay } = await deployTrial();
+
+    await ledger.write.recordSamples(
+      [
+        1n,
+        [0, 1, 2, 3, 4, 5],
+        [1250n, 2501n, 10000n, 10000n, 5000n, 0n],
+        Array.from({ length: 6 }, () => samplePhotoHash),
+      ],
+      { account: provtagare.account },
+    );
+
+    await warpPastLastDay();
+    await viem.assertions.revertWithCustomError(
+      ledger.write.abortProject([1n, abortReasonHash]),
+      ledger,
+      "TrialEnded",
+    );
+
+    await ledger.write.close([1n], { account: stranger.account });
+    const [, , , , verdict] = await ledger.read.projects([1n]);
+    assert.equal(verdict, 2); // Verdict.EjUppfyllt
+  });
+});
