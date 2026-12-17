@@ -5,7 +5,8 @@
     "moduleResolution": "NodeNext",
     "strict": true,
     "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "include": ["hardhat.config.ts", "test", "ignition", "scripts", "artifacts"]
+  "include": ["hardhat.config.ts", "api", "test", "ignition", "scripts", "artifacts"]
 }

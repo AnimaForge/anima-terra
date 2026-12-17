@@ -7,6 +7,8 @@
   "scripts": {
     "compile": "hardhat compile",
     "test": "hardhat test",
+    "test:api": "node --test test/evidence-api.test.ts",
+    "api": "node api/server.ts",
     "check:variants": "node scripts/check-broken-variants.ts"
   },
   "devDependencies": {
