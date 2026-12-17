@@ -161,7 +161,7 @@ contract AnimaTerraLedger {
         if (minControlValue <= maxValue) revert InvalidThreshold();
         if (treatedPoints == 0 || controlPoints == 0) revert InvalidPointCount();
 
-        // Widen to uint16 before summing so uint8 overflow cannot bypass TooManyPoints.
+        // Widen to uint16 before summing so sums above 255 revert with TooManyPoints instead of an arithmetic panic.
         uint16 totalPoints = uint16(treatedPoints) + uint16(controlPoints) + uint16(referencePoints);
         if (totalPoints > MAX_POINTS) revert TooManyPoints();
         if (lastDay <= block.timestamp) revert InvalidLastDay();
@@ -306,6 +306,10 @@ contract AnimaTerraLedger {
     }
 
     function _computeVerdict(uint256 id, Goal storage goal) private view returns (Verdict) {
+        if (treatments[id].lotHash == bytes32(0)) {
+            return Verdict.Ofullstandig;
+        }
+
         uint8 treatedEnd = goal.treatedPoints;
         uint8 controlEnd = treatedEnd + goal.controlPoints;
         uint8 totalPoints = controlEnd + goal.referencePoints;

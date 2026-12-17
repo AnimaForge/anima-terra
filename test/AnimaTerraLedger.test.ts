@@ -758,15 +758,16 @@ describe("AnimaTerraLedger - recordSample", () => {
 
 describe("AnimaTerraLedger - close and abortProject", () => {
   const samplePlanHash = keccak256(toHex("anima-terra-trial-plan-v1"));
+  const sampleLotHash = keccak256(toHex("pleurotus-ostreatus-lot-162021161"));
   const samplePhotoHash = keccak256(toHex("jar-photo-checkpoint"));
   const abortReasonHash = keccak256(toHex("jar-broken-mid-trial"));
 
   // 2 treated (0..1), 2 control (2..3), 2 reference (4..5) = 6 points.
-  async function deployTrial() {
+  async function deployTrial({ treated = true } = {}) {
     const { viem } = await hre.network.create();
     const publicClient = await viem.getPublicClient();
     const testClient = await viem.getTestClient();
-    const [huvudman, entreprenor, provtagare, stranger] =
+    const [, entreprenor, provtagare, stranger] =
       await viem.getWalletClients();
     const ledger = await viem.deployContract("AnimaTerraLedger");
 
@@ -791,6 +792,12 @@ describe("AnimaTerraLedger - close and abortProject", () => {
       samplePlanHash,
     ]);
 
+    if (treated) {
+      await ledger.write.recordTreatment([1n, sampleLotHash], {
+        account: entreprenor.account,
+      });
+    }
+
     async function warpPastLastDay() {
       await testClient.setNextBlockTimestamp({ timestamp: futureLastDay + 1n });
       await testClient.mine({ blocks: 1 });
@@ -799,9 +806,7 @@ describe("AnimaTerraLedger - close and abortProject", () => {
     return {
       viem,
       publicClient,
-      testClient,
       ledger,
-      huvudman,
       entreprenor,
       provtagare,
       stranger,
@@ -898,15 +903,39 @@ describe("AnimaTerraLedger - close and abortProject", () => {
   });
 
   it("returns Ofullstandig if any treated, control, or reference point was never sampled", async () => {
-    const { ledger, provtagare, stranger, warpPastLastDay } = await deployTrial();
+    const allPoints = [0, 1, 2, 3, 4, 5];
+    const passingValues = [1250n, 1250n, 10000n, 10000n, 5000n, 0n];
 
-    // Missing reference point 5 (even though treated and control passed).
+    // Omit one treated (0), one control (2), and one reference (5) point in separate trials.
+    for (const omitted of [0, 2, 5]) {
+      const { ledger, provtagare, stranger, warpPastLastDay } = await deployTrial();
+      const points = allPoints.filter((p) => p !== omitted);
+      const values = points.map((p) => passingValues[p]);
+
+      await ledger.write.recordSamples(
+        [1n, points, values, Array.from({ length: points.length }, () => samplePhotoHash)],
+        { account: provtagare.account },
+      );
+
+      await warpPastLastDay();
+      await ledger.write.close([1n], { account: stranger.account });
+
+      const [, , , , verdict] = await ledger.read.projects([1n]);
+      assert.equal(verdict, 4); // Verdict.Ofullstandig
+    }
+  });
+
+  it("returns Ofullstandig when no treatment was recorded even if all samples pass", async () => {
+    const { ledger, provtagare, stranger, warpPastLastDay } = await deployTrial({
+      treated: false,
+    });
+
     await ledger.write.recordSamples(
       [
         1n,
-        [0, 1, 2, 3, 4],
-        [1250n, 1250n, 10000n, 10000n, 5000n],
-        Array.from({ length: 5 }, () => samplePhotoHash),
+        [0, 1, 2, 3, 4, 5],
+        [1250n, 1250n, 10000n, 10000n, 5000n, 0n],
+        Array.from({ length: 6 }, () => samplePhotoHash),
       ],
       { account: provtagare.account },
     );
@@ -954,7 +983,7 @@ describe("AnimaTerraLedger - close and abortProject", () => {
       provtagare,
       stranger,
       futureLastDay,
-    } = await deployTrial();
+    } = await deployTrial({ treated: false });
 
     for (const caller of [entreprenor, provtagare, stranger]) {
       await viem.assertions.revertWithCustomError(
