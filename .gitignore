@@ -3,6 +3,7 @@ artifacts/
 cache/
 ignition/deployments/chain-31337/
 data/
+dist-web/
 .env
 .env.*
 !.env.example

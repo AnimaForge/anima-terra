@@ -9,13 +9,23 @@
     "test": "hardhat test",
     "test:api": "node --test test/evidence-api.test.ts",
     "api": "node api/server.ts",
+    "dev:web": "vite",
+    "build:web": "vite build",
     "check:variants": "node scripts/check-broken-variants.ts"
   },
   "devDependencies": {
     "@nomicfoundation/hardhat-toolbox-viem": "^5.0.7",
     "@types/node": "^22.15.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
     "hardhat": "^3.25.0",
     "typescript": "^5.8.3",
-    "viem": "^2.47.6"
+    "viem": "^2.47.6",
+    "vite": "^8.4.4"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   }
 }

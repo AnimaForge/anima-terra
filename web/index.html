@@ -1,46 +1,12 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Anima Terra</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Anima Terra</title>
 </head>
 <body>
-<h1>Anima Terra</h1>
-<form id="read">
-  <label>Contract address <input id="address" size="44" required></label>
-  <button>Read project 1</button>
-</form>
-<pre id="output"></pre>
-
-<script type="module">
-import { createPublicClient, http, parseAbi } from "https://esm.sh/viem@2.58.13";
-
-const verdicts = ["Open", "Uppfyllt", "EjUppfyllt", "OgiltigKontroll", "Ofullstandig"];
-const abi = parseAbi(["function projects(uint256) view returns (string, address, address, address, uint8)"]);
-const client = createPublicClient({ transport: http("http://127.0.0.1:8545") });
-const output = document.getElementById("output");
-
-document.getElementById("read").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  try {
-    const [name, huvudman, entreprenor, provtagare, verdict] = await client.readContract({
-      address: document.getElementById("address").value.trim(),
-      abi,
-      functionName: "projects",
-      args: [1n],
-    });
-    output.textContent = [
-      name,
-      "Huvudman: " + huvudman,
-      "Entreprenor: " + entreprenor,
-      "Provtagare: " + provtagare,
-      "Verdict: " + verdicts[verdict],
-    ].join("\n");
-  } catch (error) {
-    output.textContent = error.message;
-  }
-});
-</script>
+  <div id="root"></div>
+  <script type="module" src="/src/main.tsx"></script>
 </body>
 </html>
