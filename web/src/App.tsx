@@ -2,9 +2,10 @@ import { useState, type FormEvent } from "react";
 import { getAddress, isAddress } from "viem";
 import { fetchProjectRecord, type ProjectRecord } from "./ledger.ts";
 import { ProjectView } from "./ProjectView.tsx";
+import { SignView } from "./SignView.tsx";
 import { VerifyFileView } from "./VerifyFileView.tsx";
 
-type Tab = "project" | "verify";
+type Tab = "project" | "verify" | "sign";
 
 const DEFAULT_RPC = import.meta.env.VITE_RPC_URL || "http://127.0.0.1:8545";
 const DEFAULT_CONTRACT = import.meta.env.VITE_CONTRACT_ADDRESS || "";
@@ -24,8 +25,7 @@ export function App() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  async function handleLoad(event: FormEvent): Promise<void> {
-    event.preventDefault();
+  async function loadCurrentProject(): Promise<void> {
     setError("");
 
     const trimmedContract = contractAddress.trim();
@@ -53,6 +53,11 @@ export function App() {
     } finally {
       setLoading(false);
     }
+  }
+
+  async function handleLoad(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    await loadCurrentProject();
   }
 
   return (
@@ -115,6 +120,13 @@ export function App() {
         >
           Verify file (SHA-256)
         </button>
+        <button
+          type="button"
+          className={tab === "sign" ? "active" : "secondary"}
+          onClick={() => setTab("sign")}
+        >
+          Role sign (wallet)
+        </button>
       </nav>
 
       {tab === "project" &&
@@ -127,6 +139,16 @@ export function App() {
         ))}
 
       {tab === "verify" && <VerifyFileView project={project} />}
+
+      {tab === "sign" && (
+        <SignView
+          rpcUrl={rpcUrl}
+          contractAddress={contractAddress}
+          apiUrl={apiUrl}
+          project={project}
+          onRefresh={loadCurrentProject}
+        />
+      )}
     </main>
   );
 }

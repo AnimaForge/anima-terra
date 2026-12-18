@@ -193,3 +193,61 @@ td {
   font-size: 0.85rem;
   color: #4b5951;
 }
+
+.wallet-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.wallet-list button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 44px;
+}
+
+.wallet-icon {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+}
+
+.wallet-connected {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.jar-list {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.jar-card {
+  border: 1px solid #d9dfd6;
+  border-radius: 6px;
+  padding: 0.75rem;
+  background: #fafbf9;
+}
+
+.preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0.5rem 0;
+}
+
+.preset {
+  min-height: 44px;
+  min-width: 60px;
+  font-weight: 600;
+}
+
+.jar-inputs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0.6rem;
+}
