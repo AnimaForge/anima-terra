@@ -8,10 +8,19 @@ import type { Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { buildEvidenceMessage, createEvidenceServer } from "../api/evidence-server.ts";
 import {
+  buildEvidenceItems,
+  buildJarSlots,
+  classifySampleHistory,
+  explainVerdict,
   fetchAndVerifyEvidence,
+  findPrimaryMismatch,
+  formatReading,
   matchAgainstProject,
   pointGroup,
+  pointShortId,
   sha256Hex,
+  shortHash,
+  uniqueEvidenceHashes,
   verifyFileHash,
   type GoalRecord,
   type ProjectRecord,
@@ -50,6 +59,210 @@ describe("Web verification helpers", () => {
     assert.equal(pointGroup(5, goal), "Control #3");
     assert.equal(pointGroup(6, goal), "Reference #1");
     assert.equal(pointGroup(11, goal), "Reference #6");
+  });
+
+  it("formats basis-point readings as percentages alongside raw values", () => {
+    assert.equal(formatReading(10000n, "bps"), "100% (10000 bps)");
+    assert.equal(formatReading(2500n, "bps"), "25% (2500 bps)");
+    assert.equal(formatReading(1250n, "bps"), "12.5% (1250 bps)");
+    assert.equal(formatReading(0n, "bps"), "0% (0 bps)");
+    assert.equal(formatReading(45n, "mg/kg"), "45 mg/kg");
+    assert.equal(shortHash(`0x${"a".repeat(56)}12345678`), "0xaaaaaaaa … 12345678");
+  });
+
+  it("evaluates jar slots against thresholds and explains verdicts", () => {
+    const h = `0x${"1".repeat(64)}` as Hex;
+    const baseProject: ProjectRecord = {
+      id: 1n,
+      name: "Jar pilot",
+      huvudman: huvudman.address,
+      entreprenor: entreprenor.address,
+      provtagare: provtagare.address,
+      verdict: "Uppfyllt",
+      goal: {
+        locked: true,
+        maxValue: 2500n,
+        minControlValue: 5000n,
+        unit: "bps",
+        treatedPoints: 2,
+        controlPoints: 2,
+        referencePoints: 1,
+        lastDay: 1_800_000_000,
+        planHash: h,
+      },
+      treatment: { lotHash: h, recordedAt: 1_766_000_000 },
+      latestSamples: [
+        { point: 0, value: 2500n, evidenceHash: h, recordedAt: 1_766_000_100 },
+        { point: 1, value: 0n, evidenceHash: h, recordedAt: 1_766_000_100 },
+        { point: 2, value: 5000n, evidenceHash: h, recordedAt: 1_766_000_100 },
+        { point: 3, value: 10000n, evidenceHash: h, recordedAt: 1_766_000_100 },
+      ],
+      sampleHistory: [],
+    };
+
+    assert.equal(pointShortId(0, baseProject.goal), "T1");
+    assert.equal(pointShortId(2, baseProject.goal), "C1");
+    assert.equal(pointShortId(4, baseProject.goal), "R1");
+
+    const slots = buildJarSlots(baseProject);
+    assert.equal(slots[0].outcome, "pass");
+    assert.equal(slots[1].outcome, "pass");
+    assert.equal(slots[2].outcome, "pass");
+    assert.equal(slots[4].outcome, "missing");
+
+    assert.match(explainVerdict(baseProject).detail, /at or above 50% \(5000 bps\)/);
+
+    const invalidCtrl: ProjectRecord = {
+      ...baseProject,
+      verdict: "OgiltigKontroll",
+      latestSamples: [
+        ...baseProject.latestSamples.slice(0, 2),
+        { point: 2, value: 2500n, evidenceHash: h, recordedAt: 1_766_000_100 },
+        baseProject.latestSamples[3],
+      ],
+    };
+    assert.match(explainVerdict(invalidCtrl).detail, /Control C1 read 25%/);
+
+    const incomplete: ProjectRecord = { ...baseProject, verdict: "Ofullstandig" };
+    assert.match(explainVerdict(incomplete).detail, /R1/);
+  });
+
+  it("keeps earlier readings inspectable without changing the verdict", () => {
+    const hashPlan = `0x${"1".repeat(64)}` as Hex;
+    const hashLot = `0x${"2".repeat(64)}` as Hex;
+    const hashOldT1 = `0x${"3".repeat(64)}` as Hex;
+    const hashNewT1 = `0x${"4".repeat(64)}` as Hex;
+    const hashCtrl = `0x${"5".repeat(64)}` as Hex;
+
+    const project: ProjectRecord = {
+      id: 1n,
+      name: "History test",
+      huvudman: huvudman.address,
+      entreprenor: entreprenor.address,
+      provtagare: provtagare.address,
+      verdict: "Uppfyllt",
+      goal: {
+        locked: true,
+        maxValue: 2500n,
+        minControlValue: 5000n,
+        unit: "bps",
+        treatedPoints: 1,
+        controlPoints: 1,
+        referencePoints: 0,
+        lastDay: 1_800_000_000,
+        planHash: hashPlan,
+      },
+      treatment: { lotHash: hashLot, recordedAt: 1_766_000_000 },
+      latestSamples: [
+        { point: 0, value: 1250n, evidenceHash: hashNewT1, recordedAt: 1_766_100_000 },
+        { point: 1, value: 10000n, evidenceHash: hashCtrl, recordedAt: 1_766_100_000 },
+      ],
+      sampleHistory: [
+        { point: 0, value: 10000n, evidenceHash: hashOldT1, recordedAt: 1_766_000_500 },
+        { point: 1, value: 10000n, evidenceHash: hashCtrl, recordedAt: 1_766_000_600 },
+        { point: 0, value: 1250n, evidenceHash: hashNewT1, recordedAt: 1_766_100_000 },
+        { point: 1, value: 10000n, evidenceHash: hashCtrl, recordedAt: 1_766_100_000 },
+      ],
+    };
+
+    const items = buildEvidenceItems(project);
+    const currentT1 = items.find((i) => i.key === "sample-0");
+    const supersededT1 = items.find((i) => i.key === "history-0");
+    assert.equal(currentT1?.kind, "current");
+    assert.equal(currentT1?.hash, hashNewT1);
+    assert.equal(supersededT1?.kind, "superseded");
+    assert.equal(supersededT1?.hash, hashOldT1);
+    assert.match(supersededT1?.label ?? "", /Superseded/);
+
+    const unique = uniqueEvidenceHashes(items);
+    assert.equal(unique.length, 5);
+
+    const mismatch = findPrimaryMismatch(items, {
+      [hashPlan]: { status: "match" },
+      [hashLot]: { status: "match" },
+      [hashNewT1]: { status: "match" },
+      [hashCtrl]: { status: "match" },
+      [hashOldT1]: { status: "mismatch" },
+    });
+    assert.equal(mismatch?.key, "history-0");
+    assert.equal(mismatch?.kind, "superseded");
+
+    const slots = buildJarSlots(project);
+    assert.equal(slots[0].sample?.value, 1250n);
+    assert.equal(slots[0].outcome, "pass");
+    assert.equal(explainVerdict(project).title, "Goal met");
+  });
+
+  it("marks only the latest event as current when a point is logged twice", () => {
+    const hashPlan = `0x${"1".repeat(64)}` as Hex;
+    const hashLot = `0x${"2".repeat(64)}` as Hex;
+    const hashSharedT1 = `0x${"a".repeat(64)}` as Hex;
+    const hashSharedC1 = `0x${"b".repeat(64)}` as Hex;
+    const sameBlockTs = 1_766_200_000;
+
+    const project: ProjectRecord = {
+      id: 2n,
+      name: "Batch repeat test",
+      huvudman: huvudman.address,
+      entreprenor: entreprenor.address,
+      provtagare: provtagare.address,
+      verdict: "Uppfyllt",
+      goal: {
+        locked: true,
+        maxValue: 2500n,
+        minControlValue: 5000n,
+        unit: "bps",
+        treatedPoints: 1,
+        controlPoints: 1,
+        referencePoints: 0,
+        lastDay: 1_800_000_000,
+        planHash: hashPlan,
+      },
+      treatment: { lotHash: hashLot, recordedAt: 1_766_100_000 },
+      latestSamples: [
+        { point: 0, value: 1250n, evidenceHash: hashSharedT1, recordedAt: sameBlockTs },
+        { point: 1, value: 5000n, evidenceHash: hashSharedC1, recordedAt: sameBlockTs },
+      ],
+      sampleHistory: [
+        { point: 0, value: 5000n, evidenceHash: hashSharedT1, recordedAt: sameBlockTs },
+        { point: 0, value: 1250n, evidenceHash: hashSharedT1, recordedAt: sameBlockTs },
+        { point: 1, value: 5000n, evidenceHash: hashSharedC1, recordedAt: sameBlockTs },
+        { point: 1, value: 5000n, evidenceHash: hashSharedC1, recordedAt: sameBlockTs },
+      ],
+    };
+
+    const classified = classifySampleHistory(project);
+    assert.deepEqual(
+      classified.map((c) => c.isCurrent),
+      [false, true, false, true],
+    );
+
+    const items = buildEvidenceItems(project);
+    assert.equal(items.filter((i) => i.kind === "current").length, 2);
+    const superseded = items.filter((i) => i.kind === "superseded");
+    assert.equal(superseded.length, 2);
+    assert.equal(superseded[0].key, "history-0");
+    assert.match(superseded[0].shortId, /T1 \(earlier #1\)/);
+    assert.match(superseded[0].label, /50%/);
+    assert.equal(superseded[1].key, "history-2");
+    assert.match(superseded[1].shortId, /C1 \(earlier #1\)/);
+
+    assert.equal(uniqueEvidenceHashes(items).length, 4);
+
+    const t1Matches = matchAgainstProject(hashSharedT1, project);
+    assert.equal(t1Matches.length, 2);
+    assert.match(t1Matches[0].label, /Earlier event log \(#1\).*50%/);
+    assert.match(t1Matches[1].label, /Latest reading.*12\.5%/);
+
+    const c1Matches = matchAgainstProject(hashSharedC1, project);
+    assert.equal(c1Matches.length, 2);
+    assert.match(c1Matches[0].label, /Earlier event log \(#1\)/);
+    assert.match(c1Matches[1].label, /Latest reading/);
+
+    const slots = buildJarSlots(project);
+    assert.equal(slots[0].outcome, "pass");
+    assert.equal(slots[1].outcome, "pass");
+    assert.equal(explainVerdict(project).title, "Goal met");
   });
 
   it("verifies hashes against a pasted value and against a loaded project", async () => {
