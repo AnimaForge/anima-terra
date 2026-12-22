@@ -2,7 +2,9 @@
 pragma solidity ^0.8.28;
 
 /// @title AnimaTerraLedger
-/// @notice Field record for fungal remediation trials with separated roles.
+/// @author Josef Högberg
+/// @notice Field record for fungal remediation trials with three separated roles.
+/// @dev Project names and units are public. Callers supply the hashes of supporting documents.
 contract AnimaTerraLedger {
     enum Verdict {
         Open,
@@ -276,6 +278,8 @@ contract AnimaTerraLedger {
     }
 
     /// @notice Closes a trial after lastDay, computes its verdict from latestSamples, and locks further writes.
+    /// @dev Verdict order: missing treatment or unsampled point -> Ofullstandig;
+    /// control below minControlValue -> OgiltigKontroll; treated above maxValue -> EjUppfyllt; else Uppfyllt.
     function close(uint256 id) external returns (Verdict verdict) {
         Project storage project = projects[id];
         if (project.huvudman == address(0)) revert ProjectNotFound();
