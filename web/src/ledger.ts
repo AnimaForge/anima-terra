@@ -409,6 +409,24 @@ export function matchAgainstProject(computedHash: Hex, project: ProjectRecord): 
   return matches;
 }
 
+export const MAX_LOG_BLOCK_SPAN = 90_000n;
+
+export async function queryChunkedLogs<T>(
+  fromBlock: bigint,
+  toBlock: bigint,
+  fetchChunk: (fromBlock: bigint, toBlock: bigint) => Promise<T[]>,
+  maxSpan: bigint = MAX_LOG_BLOCK_SPAN,
+): Promise<T[]> {
+  if (maxSpan <= 0n) throw new RangeError("maxSpan must be positive");
+  const out: T[] = [];
+  for (let start = fromBlock; start <= toBlock; ) {
+    const end = start + maxSpan - 1n < toBlock ? start + maxSpan - 1n : toBlock;
+    out.push(...(await fetchChunk(start, end)));
+    start = end + 1n;
+  }
+  return out;
+}
+
 export async function fetchProjectRecord(
   rpcUrl: string,
   contractAddress: Address,
@@ -417,7 +435,7 @@ export async function fetchProjectRecord(
 ): Promise<ProjectRecord> {
   const client = createPublicClient({ transport: http(rpcUrl) });
 
-  const [projectTuple, goalTuple, treatmentTuple] = await Promise.all([
+  const [projectTuple, goalTuple, treatmentTuple, headBlock] = await Promise.all([
     client.readContract({
       address: contractAddress,
       abi: LEDGER_ABI,
@@ -436,6 +454,7 @@ export async function fetchProjectRecord(
       functionName: "treatments",
       args: [projectId],
     }),
+    client.getBlockNumber(),
   ]);
 
   const [name, huvudman, entreprenor, provtagare, verdictIdx] = projectTuple;
@@ -476,41 +495,39 @@ export async function fetchProjectRecord(
     });
   }
 
-  const [sampleLogs, closeLogs, abortLogs] = await Promise.all([
+  const allLogs = await queryChunkedLogs(fromBlock, headBlock, (start, end) =>
     client.getContractEvents({
       address: contractAddress,
       abi: LEDGER_ABI,
-      eventName: "SampleRecorded",
-      args: { id: projectId },
-      fromBlock,
+      fromBlock: start,
+      toBlock: end,
     }),
-    client.getContractEvents({
-      address: contractAddress,
-      abi: LEDGER_ABI,
-      eventName: "TrialClosed",
-      args: { id: projectId },
-      fromBlock,
-    }),
-    client.getContractEvents({
-      address: contractAddress,
-      abi: LEDGER_ABI,
-      eventName: "ProjectAborted",
-      args: { id: projectId },
-      fromBlock,
-    }),
-  ]);
+  );
 
-  const sampleHistory: SampleRecord[] = sampleLogs.map((log) => ({
-    point: Number(log.args.point ?? 0),
-    value: log.args.value ?? 0n,
-    evidenceHash: (log.args.evidenceHash ?? zeroHash) as Hex,
-    recordedAt: Number(log.args.recordedAt ?? 0n),
-    txHash: log.transactionHash ?? undefined,
-  }));
+  const sampleHistory: SampleRecord[] = [];
+  let closedBy: Address | undefined;
+  let closedAt: number | undefined;
+  let abortReasonHash: Hex | undefined;
+
+  for (const log of allLogs) {
+    if (log.args.id !== projectId) continue;
+    if (log.eventName === "SampleRecorded") {
+      sampleHistory.push({
+        point: Number(log.args.point ?? 0),
+        value: log.args.value ?? 0n,
+        evidenceHash: (log.args.evidenceHash ?? zeroHash) as Hex,
+        recordedAt: Number(log.args.recordedAt ?? 0n),
+        txHash: log.transactionHash ?? undefined,
+      });
+    } else if (log.eventName === "TrialClosed") {
+      closedBy = log.args.closedBy;
+      closedAt = log.args.closedAt ? Number(log.args.closedAt) : undefined;
+    } else if (log.eventName === "ProjectAborted") {
+      abortReasonHash = log.args.reasonHash as Hex | undefined;
+    }
+  }
 
   const [lotHash, treatmentAt] = treatmentTuple;
-  const closeEvent = closeLogs.at(-1);
-  const abortEvent = abortLogs.at(-1);
 
   return {
     id: projectId,
@@ -523,9 +540,9 @@ export async function fetchProjectRecord(
     treatment: lotHash !== zeroHash ? { lotHash, recordedAt: Number(treatmentAt) } : null,
     latestSamples,
     sampleHistory,
-    closedBy: closeEvent?.args.closedBy,
-    closedAt: closeEvent?.args.closedAt ? Number(closeEvent.args.closedAt) : undefined,
-    abortReasonHash: abortEvent?.args.reasonHash as Hex | undefined,
+    closedBy,
+    closedAt,
+    abortReasonHash,
   };
 }
 

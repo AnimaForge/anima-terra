@@ -18,6 +18,7 @@ import {
   matchAgainstProject,
   pointGroup,
   pointShortId,
+  queryChunkedLogs,
   sha256Hex,
   shortHash,
   uniqueEvidenceHashes,
@@ -379,5 +380,48 @@ describe("Web verification helpers", () => {
       const gone = await fetchAndVerifyEvidence(apiUrl, digest);
       assert.equal(gone.status, "missing");
     });
+  });
+
+  it("reads wide block ranges in bounded consecutive chunks and keeps log order", async () => {
+    const emptySeen: Array<[bigint, bigint]> = [];
+    assert.deepEqual(
+      await queryChunkedLogs(100n, 99n, async (from, to) => {
+        emptySeen.push([from, to]);
+        return ["unexpected"];
+      }, 90_000n),
+      [],
+    );
+    assert.deepEqual(emptySeen, []);
+
+    const singleSeen: Array<[bigint, bigint]> = [];
+    await queryChunkedLogs(44_692_047n, 44_692_047n, async (from, to) => {
+      singleSeen.push([from, to]);
+      return [];
+    }, 90_000n);
+    assert.deepEqual(singleSeen, [[44_692_047n, 44_692_047n]]);
+
+    await assert.rejects(() => queryChunkedLogs(0n, 10n, async () => [], 0n), RangeError);
+
+    const seen: Array<[bigint, bigint]> = [];
+    const logs = await queryChunkedLogs(
+      44_692_047n,
+      44_900_000n,
+      async (from, to) => {
+        seen.push([from, to]);
+        return [`${from.toString()}-${to.toString()}`];
+      },
+      90_000n,
+    );
+
+    assert.deepEqual(seen, [
+      [44_692_047n, 44_782_046n],
+      [44_782_047n, 44_872_046n],
+      [44_872_047n, 44_900_000n],
+    ]);
+    assert.deepEqual(logs, [
+      "44692047-44782046",
+      "44782047-44872046",
+      "44872047-44900000",
+    ]);
   });
 });
