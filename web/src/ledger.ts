@@ -435,26 +435,30 @@ export async function fetchProjectRecord(
 ): Promise<ProjectRecord> {
   const client = createPublicClient({ transport: http(rpcUrl) });
 
-  const [projectTuple, goalTuple, treatmentTuple, headBlock] = await Promise.all([
+  const headBlock = await client.getBlockNumber();
+
+  const [projectTuple, goalTuple, treatmentTuple] = await Promise.all([
     client.readContract({
       address: contractAddress,
       abi: LEDGER_ABI,
       functionName: "projects",
       args: [projectId],
+      blockNumber: headBlock,
     }),
     client.readContract({
       address: contractAddress,
       abi: LEDGER_ABI,
       functionName: "goals",
       args: [projectId],
+      blockNumber: headBlock,
     }),
     client.readContract({
       address: contractAddress,
       abi: LEDGER_ABI,
       functionName: "treatments",
       args: [projectId],
+      blockNumber: headBlock,
     }),
-    client.getBlockNumber(),
   ]);
 
   const [name, huvudman, entreprenor, provtagare, verdictIdx] = projectTuple;
@@ -485,6 +489,7 @@ export async function fetchProjectRecord(
           abi: LEDGER_ABI,
           functionName: "latestSamples",
           args: [projectId, i],
+          blockNumber: headBlock,
         }),
       ),
     );
@@ -495,7 +500,8 @@ export async function fetchProjectRecord(
     });
   }
 
-  const allLogs = await queryChunkedLogs(fromBlock, headBlock, (start, end) =>
+  const startBlock = fromBlock > headBlock ? 0n : fromBlock;
+  const allLogs = await queryChunkedLogs(startBlock, headBlock, (start, end) =>
     client.getContractEvents({
       address: contractAddress,
       abi: LEDGER_ABI,

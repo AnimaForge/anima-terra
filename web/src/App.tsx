@@ -64,7 +64,16 @@ export function App() {
     setLoading(true);
     try {
       const checksummed = getAddress(trimmedContract);
-      const record = await fetchProjectRecord(trimmedRpc, checksummed, BigInt(targetId.trim()), DEPLOY_BLOCK);
+      const isDefaultDeployment =
+        trimmedRpc === DEFAULT_RPC &&
+        isAddress(DEFAULT_CONTRACT) &&
+        checksummed.toLowerCase() === DEFAULT_CONTRACT.toLowerCase();
+      const record = await fetchProjectRecord(
+        trimmedRpc,
+        checksummed,
+        BigInt(targetId.trim()),
+        isDefaultDeployment ? DEPLOY_BLOCK : 0n,
+      );
       setProject(record);
       setLoadedTarget({ rpcUrl: trimmedRpc, contractAddress: checksummed, apiUrl: trimmedApi });
       setShowLoader(false);
